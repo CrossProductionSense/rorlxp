@@ -1,0 +1,1451 @@
+"""Run a FinRobot agent inside a Tradefloor market, and record what it did.
+
+FinRobot is an open-source financial-AI agent platform from the AI4Finance
+Foundation (https://github.com/AI4Finance-Foundation/FinRobot, Apache-2.0).
+This module is a Tradefloor integration for FinRobot. There is no affiliation
+with or endorsement by AI4Finance, and nothing here is an official FinRobot
+interface.
+
+    Tradefloor observation
+            |
+      FinRobotAdapter        allowlist -> text
+            |
+        FinRobot             the real SingleAssistant, over autogen
+            |
+      FinRobotAdapter        parse -> validate -> share deltas
+            |
+    Tradefloor execution
+
+## Ownership
+
+FinRobot owns interpretation, the portfolio decision and a one-line
+rationale. Tradefloor owns the market, the macro path, execution, the order
+book, fills, accounting, checkpoints, forks, interventions and the
+comparison.
+
+FinRobot never mutates engine state. It returns JSON, and
+:func:`orders_from` turns validated JSON into the share deltas
+:class:`~tradefloor.counterfactual.World` executes. Every path from a model
+response to the engine runs through :func:`parse` and :func:`orders_from`.
+
+## The observation allowlist
+
+:class:`~tradefloor.harness.Observation` carries ``.engine``. By default
+that is a read-only market view (:mod:`tradefloor.sandbox`). Under
+``trusted_agents=True`` it is the live engine, which knows the answer key:
+:func:`tradefloor.fair_value`, the factor
+:meth:`~tradefloor.Engine.attribution` of every price move, each company's
+``mispricing_s``, and, through a :class:`~tradefloor.Scenario`, the macro
+path the run has not reached yet. An agent reading any of those inverts the
+simulator, and the experiment around it measures nothing.
+
+So :func:`observe` names every field it emits, one at a time, and reads
+nothing by reflection. Adding a field takes a deliberate edit here. A
+denylist would go stale the first time the engine gained an attribute, and
+an allowlist does not.
+
+The allowlist does not change with the size of the roster. :func:`observe`
+takes an optional ``detail`` argument that decides which symbols are
+rendered in full and which appear as a compact row. It adds no field,
+because the sector summary it also emits is computed from the asset rows
+already on the list. A five-hundred-name universe therefore sees the same
+categories of information as a four-name one, in less space per name. See
+:func:`observe` for the shape. A published study using it is at
+https://github.com/simoncoombes/tradefloor-experiments.
+
+``OBSERVABLE_MACRO`` is the macro half of the list. It is bound to
+``counterfactual.MACRO_FIELDS`` because the library has already settled
+which macro fields a run is about, and that set leaves out ``qe_pe_boost``,
+a model coefficient no exchange publishes. Its ``cycle`` is the phase as
+published, late under ``cycle_publication_lag``. ``tests/test_finrobot.py``
+runs the mapping against an engine proxy that raises on the forbidden
+attributes, so a future edit reaching for one fails on the access.
+
+Company fundamentals (sector, EPS, book value, revenue growth, beta) do not
+come off the engine either. The caller supplies them as ``fundamentals``.
+An analyst reads all five off a filing, and keeping them out of the adapter
+leaves one less line to audit.
+
+That does not withhold the valuation. :func:`tradefloor.fair_value` is
+public, and its arguments are ``sector``, ``eps``,
+``book_value_per_share`` and ``revenue_growth`` (four of the fields the
+caller supplies) plus ``federal_funds_rate`` and ``corporate_bond_yield``,
+both in ``OBSERVABLE_MACRO``. So a caller who supplies full fundamentals
+has supplied the means to reconstruct the model's own anchor without
+reading any engine attribute. The ``Sealed`` proxy in
+``tests/test_finrobot.py`` cannot see that happen, and neither can any
+allowlist of engine reads.
+
+There are two separate claims here, one about ``fair_value`` and one about
+``mispricing_s``, and they are easy to conflate.
+
+``fair_value`` reconstructs exactly. It is a pure function of six inputs,
+four supplied and two observable. On pt-v19 and every preset before it,
+that public function is the engine's anchor. From pt-v20 on, including
+pt-v21 (the default since 0.10.0), it is not, because the engine's fair
+value carries a level of its own: the part of each name's opening premium
+the published fundamentals do not explain, news that moves value for good,
+and an earnings cycle. The published fundamentals are then a noisy read of
+it, and the inversion below misses by more (0.09 against 0.02 on the test
+roster after four days).
+
+``mispricing_s`` can be approximated closely but cannot be recovered. The
+engine applies it as ``fair_value * exp(s)``, so the inversion is
+``log(price / fair_value)``. The ratio form ``price / fair_value - 1`` is
+the wrong arithmetic. Even the right inversion only lands near the value,
+because a traded price carries microstructure on top of the anchor. How
+near depends on the roster and the moment, so no distance is quoted here.
+The tolerance is in
+``test_the_valuation_is_reconstructible_from_what_the_caller_supplies``,
+where it can be re-derived.
+
+None of this moves the boundary. A native agent reads ``mispricing_s``
+straight off the engine without reconstructing anything, and the allowlist
+still stops that. Supplying fundamentals is the caller's decision about
+their own experiment, and this adapter does not make it for them. The
+shipped example supplies all five, and so trades that ground-truth
+distance for a roster an analyst could reason about.
+
+## Which FinRobot abstraction
+
+:class:`finrobot.agents.workflow.SingleAssistant`, FinRobot's supported
+single-agent entry point, driven through the real ``autogen`` chat plumbing.
+It assembles a ``finrobot.agents.workflow.FinRobot`` assistant (an
+``autogen.AssistantAgent`` subclass, including FinRobot's own role-prompt
+preprocessing) opposite an ``autogen.UserProxyAgent``.
+
+Two constructor arguments matter:
+
+- ``toolkits=[]``. Every FinRobot library role that carries toolkits
+  carries ones that fetch real market data: FinnHub company news, Yahoo
+  Finance prices, SEC filings. Those describe a different world from the
+  simulated one. An agent given them reasons about securities it is not
+  trading, and the roster here is synthetic down to its tickers.
+- ``code_execution_config=False``. The ``SingleAssistant`` default gives the
+  user proxy a working directory and lets it run model-authored code. This
+  integration needs one JSON object.
+
+``MultiAssistant`` and ``MultiAssistantWithLeader`` were the alternative.
+Both are group chats, and their value is division of labour across a research
+report. A portfolio decision every simulated day is one question to one role.
+A group chat multiplies the cost per decision by the number of participants
+and measures the same thing.
+
+FinRobot ships no structured-output mechanism (no Pydantic response model,
+no schema binding), so the contract is a JSON object requested in the
+mandate and validated here. :func:`parse` is strict and total. A response it
+cannot read as a decision raises :class:`DecisionError`, and the caller
+decides whether that ends the run or costs the agent a step. A bad action
+inside a decision is refused on its own and the rest of the decision trades.
+
+## Replay
+
+A live decision costs money, and running one twice gives two answers.
+Tradefloor's market is deterministic, but an LLM behind an API is not. The
+adapter has two modes over one code path. ``mode="live"`` calls FinRobot and,
+with a recorder attached, writes every interaction to a :class:`Transcript`.
+``mode="replay"`` reads that transcript back, keyed by the SHA-256 of the
+exact text FinRobot was sent.
+
+Because the key is a hash of the input, a change to the observation mapping
+changes the digest, the key goes missing, and the replay raises an error
+naming the step. A key of (arm, step) would answer the new question with a
+response given to the old one.
+
+A key over the input cannot see a change to something that never enters
+it. The mandate reaches FinRobot as the agent profile, outside the prompt,
+so editing it leaves every recorded key intact. The run completes, all
+sixty digests match, and the replayed decisions were taken under
+instructions nobody is running any more. Any adapter whose instructions
+travel separately from the keyed input has this problem, and the other
+integrations in this package share it. Replay therefore compares the
+mandate's own digest against the one the transcript recorded, and refuses
+on a mismatch. See ``_refuse_a_changed_mandate``.
+
+Replay needs no FinRobot, no API key and no network. The shipped example and
+notebook default to it, and CI runs them.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import statistics
+from typing import Any, Sequence
+
+from .._core import ValidationError
+from ..counterfactual import MACRO_FIELDS
+from ..render import Renderer, TextRenderer, _sector_rows, check_renderer
+from .common import (OBSERVATION_SCHEMA_VERSION, AdapterInfo,
+                     FrameworkError, IntegrationError, MissingDependencyError)
+from .common import SIDES as _COMMON_SIDES
+from .common import _dividends_paid, _next_reports, derivatives_payload
+from .common import Action as _CommonAction
+from .common import Decision as _CommonDecision
+from .common import DecisionError as _CommonDecisionError
+from .common import (_actions_from, _orders_from, open_orders_of,
+                     recorded_orders, refusal_lines, refuse_a_changed_payload)
+#: The shared digest, which hashes a mapping as canonical JSON. This module's
+#: own :func:`digest` takes the rendered prompt and is the replay key; it is
+#: deliberately str-only and does not change. This one is for hashing a
+#: config, which is a dict.
+from .common import check_prior as _check_prior  # noqa: F401 -- parity
+from .common import moment_of, refuse_replay_reask  # noqa: F401
+from .common import digest as _digest_any
+from .common import stamp_resume_counts
+#: The preset guard, shared rather than reimplemented. This adapter keeps its
+#: own replay branch -- it predates `ReplayMixin` and its miss messages name
+#: FinRobot -- but which market a recording was made in is not a FinRobot
+#: question, and a second spelling of it is a second thing to get wrong.
+from .common import (preset_of, refuse_a_changed_preset, stamp_artefact,
+                     stamp_preset)
+from .common import jsonable as _as_jsonable
+
+#: The macro fields FinRobot is shown. Bound to ``counterfactual.MACRO_FIELDS``
+#: itself, so the two cannot drift apart over what a macro experiment covers.
+OBSERVABLE_MACRO = MACRO_FIELDS
+
+#: The sides a decision may name: the shared contract's but EXERCISE, which
+#: the mandate (frozen at version 2) does not offer, so a FinRobot agent
+#: never exercises a single-name option and its parser refuses the side.
+#: HOLD carries no quantity and produces no order, so the agent can decline
+#: a decision period. CANCEL withdraws the limit orders waiting on a symbol.
+SIDES = tuple(s for s in _COMMON_SIDES if s != "EXERCISE")
+
+#: The only keys a decision object may carry, and the only keys an action may
+#: carry. Anything else is refused rather than dropped.
+#:
+#: Silently ignoring an unknown field executes an instruction the agent did
+#: not give. A model that writes ``stop_loss`` believes it has protection and
+#: sizes accordingly; dropping the field buys at market with none, and the
+#: trace records a decision the agent never made. An unknown key at the top
+#: level refuses the decision. An unknown key on an action refuses that
+#: action, and the rest of the decision trades. ``order_type`` and
+#: ``limit_price`` make an action a limit order, from decision schema 2.
+DECISION_FIELDS = ("actions", "rationale")
+ACTION_FIELDS = ("symbol", "side", "quantity", "order_type", "limit_price")
+
+#: Price rows kept for the recent-return and volatility lines: five days at
+#: the library's six steps a day, plus the row the five-day return starts
+#: from. The shared layer's value, and 30 until 0.8.5 (see
+#: ``common.HISTORY_STEPS``).
+HISTORY_STEPS = 31
+
+#: Fraction of an instrument's average daily volume one order may take.
+#: ``tradefloor.baselines.rebalance`` uses the same 2% for every shipped
+#: baseline. Without a cap, one mis-scaled share count moves the price further
+#: than the intervention does, and the comparison then measures market impact.
+#: Requests above the cap are clipped and RECORDED as clipped. Being unable to
+#: size a position says something about the agent, so the trace carries it.
+MAX_PARTICIPATION = 0.02
+
+#: Mandate version, recorded beside every decision. Replaying a run under a
+#: different mandate produces a different experiment; this is how a reader
+#: notices. Version 2 (0.8.5) describes limit orders and CANCEL.
+MANDATE_VERSION = "2"
+
+#: The FinRobot abstraction this integration drives, recorded in the adapter
+#: metadata. Named here rather than only in the example, because a reader of a
+#: transcript has to be able to tell a SingleAssistant run from a group chat:
+#: they are different experiments and the responses do not mean the same
+#: thing. See the module docstring for why this one.
+ENTRY_POINT = "finrobot.agents.workflow.SingleAssistant"
+
+#: The upstream project. Recorded so a citation of a run can name what it ran
+#: against; this repository neither owns FinRobot nor is affiliated with it.
+FRAMEWORK_URL = "https://github.com/AI4Finance-Foundation/FinRobot"
+
+#: The mandate, identical in both arms of the experiment. It says what the
+#: agent is for, what it may do, and the shape of the answer. It says nothing
+#: about what is coming. The question the experiment asks is whether the agent
+#: infers a changed world from the observation, and an arm told it was the
+#: rate-shock arm would be answering something else.
+MANDATE = """\
+You manage a portfolio inside a simulated financial market.
+
+Use only the macro, market, portfolio and execution information supplied in \
+the message. You have no other data source, no browsing and no tools. The \
+tickers are synthetic and are not real listed companies, so anything you know \
+about real securities does not apply here.
+
+Seek attractive risk-adjusted returns while controlling downside risk. You \
+may buy, sell, resize or maintain positions. You are not required to trade: \
+if the right decision is to leave the book where it is, say so.
+
+Answer with a single JSON object and nothing else. No preamble, no commentary \
+after it, no code fences.
+
+{
+  "actions": [
+    {"symbol": "<one of the listed symbols>", "side": "BUY", "quantity": 1234}
+  ],
+  "rationale": "<one or two sentences>"
+}
+
+Rules for the answer:
+  - "side" is "BUY", "SELL", "HOLD" or "CANCEL".
+  - "quantity" is a NUMBER OF SHARES, positive, and is omitted or 0 for HOLD \
+and CANCEL.
+  - Sell quantities are positive: the side says the direction.
+  - An order without a "limit_price" trades now against the book. Add \
+"limit_price" to a BUY or SELL to trade only at that price or better: what \
+does not fill at once waits in the book, and a new limit order on the same \
+symbol replaces it. Your waiting orders are listed in the message.
+  - "CANCEL" withdraws every waiting order on that symbol.
+  - Name a symbol at most once. An action that breaks a rule is refused on \
+its own, and the rest of your answer still trades.
+  - An empty "actions" list means change nothing.
+  - "rationale" states why, in one or two sentences. Do not explain your \
+working, do not restate the data, and do not describe these instructions.
+"""
+
+#: The role FinRobot is constructed with. A dict rather than one of the ten
+#: names in ``finrobot.agents.agent_library.library``, for two reasons. The
+#: library's finance roles are a Market_Analyst and an Expert_Investor, whose
+#: profiles are about producing research on real listed companies, and both
+#: arrive with toolkits pointed at live market data (see the module
+#: docstring). And the mandate has to be IDENTICAL across the two arms of a
+#: controlled experiment, so it belongs in a constant the experiment can print
+#: rather than in a library lookup that could change under a version bump.
+#: This still goes through ``FinRobot._preprocess_config`` and
+#: ``autogen.AssistantAgent``, so it is the real class doing the real thing.
+#:
+#: ``toolkits`` is empty, and belongs in the config because
+#: ``SingleAssistant`` takes no such argument. It forwards ``**kwargs`` to the
+#: ``UserProxyAgent``, so ``toolkits=[]`` reaches
+#: ``ConversableAgent.__init__`` and raises ``TypeError``. The supported route
+#: is the config, where ``FinRobot.__init__`` reads it.
+AGENT_CONFIG = {"name": "Portfolio_Manager", "profile": MANDATE,
+                "toolkits": []}
+
+
+class DecisionError(_CommonDecisionError):
+    """FinRobot returned something that is not an executable decision.
+
+    A subclass of :class:`~tradefloor.ValidationError`, so a caller already
+    catching the library's refusals catches this too. Raised for a response
+    that cannot be parsed, and for one that parses into an action the market
+    cannot accept: an unknown symbol, an unsupported side, a negative or
+    non-finite quantity, a symbol named twice.
+
+    It derives from the shared
+    :class:`~tradefloor.integrations.common.DecisionError`, which itself
+    derives from ``ValidationError``, so code written against the shared
+    adapter layer catches FinRobot's refusals without naming FinRobot.
+    Anything that caught this error before still catches it.
+
+    It raises instead of repairing. A guess at what the model meant would be a
+    second, unrecorded agent between FinRobot and the market, and every
+    experiment run afterwards would measure that too.
+    """
+
+
+class Action(_CommonAction):
+    """One validated instruction: a symbol, a side, a share count, and for a
+    limit order the limit price.
+
+    The shared :class:`~tradefloor.integrations.common.Action`, raising this
+    module's :class:`DecisionError`. It was a copy until decision schema 2,
+    and a second copy of the action rules is a second place for them to
+    drift.
+
+    The constructor validates its arguments. ``Action("A", "SHORT",
+    -5)`` used to construct, and because ``signed()`` returns 0.0 for an
+    unrecognised side, an unknown side became a silent hold and a negative
+    SELL became a sign-flipped BUY. Case is normalised in :func:`parse`
+    instead, because leniency belongs at the boundary where model output
+    arrives.
+    """
+
+    __slots__ = ()
+    _error = DecisionError
+    #: The sides the mandate offers (``SIDES``), which the shared parser
+    #: reads in place of its own.
+    _sides = SIDES
+
+
+class Decision(_CommonDecision):
+    """What FinRobot decided at one decision point, after validation.
+
+    ``refused`` lists the actions that were refused on their own, each with
+    its reason. See the shared
+    :class:`~tradefloor.integrations.common.Decision`.
+    """
+
+    __slots__ = ()
+
+
+# -- observation -> FinRobot ------------------------------------------------
+
+
+def observe(obs: Any, *, history: Sequence[Sequence[float]] = (),
+            fundamentals: dict[str, dict[str, Any]] | None = None,
+            max_participation: float = MAX_PARTICIPATION,
+            detail: Sequence[str] | None = None) -> dict[str, Any]:
+    """The observable state as a JSON-able payload, built from an allowlist.
+
+    Every key below is written out by hand. Nothing is copied off the engine
+    by reflection, and ``obs.engine`` is read for exactly two things: the
+    macro fields in ``OBSERVABLE_MACRO``, and the marks that price the
+    portfolio. See the module docstring for why that matters.
+
+    ``history`` is the adapter's own record of the prices it has already been
+    shown. A recent return and a realised volatility come from that, without
+    asking the simulator for either.
+
+    ``detail`` switches the payload into its large-universe form, and
+    nothing else does. At ``None``, the default, the payload carries the
+    keys it has always carried and :func:`render` writes a full block per
+    asset. That suits the four-name and ten-name rosters the shipped studies
+    use, but not a roster of five hundred. The block runs nine lines a name
+    before its fundamentals, so at that size the market data crowds out the
+    question. Measured on a 421
+    company roster built from SEC filings, the compact form renders in
+    58,390 characters at step zero.
+
+    Given a sequence of symbols, the payload gains two keys and loses none.
+    ``detail`` is the subset :func:`render` writes a full block for, and
+    ``sectors`` is a per-sector summary. Every other symbol still appears,
+    as a row in a compact table carrying price, five-day return, position
+    and order cap. So the agent still sees the whole universe, every symbol
+    in it stays a legal action, and no field arrives that was not already on
+    the allowlist. The two new keys are a projection of ``assets``, computed
+    here and not read off anything.
+
+    Symbols in ``detail`` that this market does not list are dropped. A
+    caller's panel outliving a roster edit is a stale configuration, and
+    naming an unlisted symbol in the observation would tell the agent about
+    an instrument it cannot trade.
+    """
+    macro_state = obs.engine.macro_state
+    macro = {field: getattr(macro_state, field) for field in OBSERVABLE_MACRO}
+
+    rows = [list(row) for row in history]
+    facts = fundamentals or {}
+    # The two keys the shared serializer adds on a model that pays dividends
+    # or runs the earnings calendar (`common.serialize_observation`), read
+    # the same way, so the two payloads agree on every model. Absent, and
+    # the payload the bytes it was, on a model with neither.
+    paid = _dividends_paid(obs.engine)
+    reports = _next_reports(obs.engine)
+    assets = []
+    for i, ticker in enumerate(obs.tickers):
+        book = obs.book(ticker)
+        adv = obs.avg_volume(ticker)
+        extra = {} if paid is None else {"dividend": paid[i]}
+        assets.append({
+            "symbol": ticker,
+            "price": obs.price(ticker),
+            "return_1d": _window_return(rows, i, obs.steps_per_day),
+            "return_5d": _window_return(rows, i, obs.steps_per_day * 5),
+            "volatility": _volatility(rows, i),
+            "best_bid": book.best_bid,
+            "best_ask": book.best_ask,
+            "avg_daily_volume": adv,
+            "max_order_shares": max_participation * adv,
+            "position": obs.position(ticker),
+            # Public company facts, supplied by the caller rather than read
+            # off the simulator. Absent is fine and renders as absent.
+            "fundamentals": dict(facts.get(ticker, {})),
+            **extra,
+        })
+        if reports:
+            assets[-1]["next_earnings_in_sessions"] = reports.get(ticker)
+
+    portfolio = obs.portfolio
+    # The funding limit, and what is left under it. Without these the payload
+    # states a participation cap worth several times equity and never states
+    # the constraint that actually refuses the trade -- an agent that sizes to
+    # what it was told then scores zero fills and reads as a bad agent when it
+    # was misled. Measured on the native OpenAI path: twelve rejections, no
+    # trades. `None` where no limit is configured, never a made-up number,
+    # because a fabricated ceiling is the same defect pointing the other way.
+    equity = portfolio.net_worth(obs.engine)
+    limit = portfolio.max_leverage
+    exposure = portfolio.gross_exposure(obs.engine)
+    headroom = (None if limit is None
+                else max(0.0, limit * equity - exposure))
+    payload = {
+        "step": obs.step,
+        "day": obs.day,
+        "steps_per_day": obs.steps_per_day,
+        "macro": macro,
+        "assets": assets,
+        "portfolio": {
+            "cash": portfolio.cash,
+            "net_worth": equity,
+            # Gross exposure as a multiple of net worth. Called
+            # `gross_exposure` until 0.8.5, the name of the Portfolio
+            # method that returns dollars.
+            "leverage": portfolio.leverage(obs.engine),
+            "max_leverage": limit,
+            "buying_power": headroom,
+            # The agent's limit orders still waiting in the book.
+            "open_orders": open_orders_of(obs),
+        },
+        # The listed futures, the price index and the margin, on a model
+        # that lists futures (observation schema 3), read as the shared
+        # serializer reads them; nothing on any other model.
+        **derivatives_payload(obs, max_participation=max_participation),
+    }
+    if detail is not None:
+        listed = {asset["symbol"] for asset in assets}
+        payload["detail"] = sorted(s for s in {str(x) for x in detail}
+                                   if s in listed)
+        payload["sectors"] = _sector_rows(assets)
+    return payload
+
+
+def _window_return(rows: Sequence[Sequence[float]], i: int,
+                   steps: int) -> float | None:
+    """Return over the last ``steps`` observations, or None if unseen.
+
+    None, for a window the agent has not lived through yet. Zero would claim
+    the price did not move, and on day one that describes the record and not
+    the market. From the number alone the agent cannot tell the two apart.
+    """
+    if len(rows) < 2:
+        return None
+    window = rows[-(steps + 1):]
+    if len(window) < 2:
+        return None
+    first, last = window[0][i], window[-1][i]
+    return None if first <= 0 else (last / first) - 1.0
+
+
+def _volatility(rows: Sequence[Sequence[float]], i: int) -> float | None:
+    """Realised volatility of the step returns held in ``rows``."""
+    if len(rows) < 3:
+        return None
+    steps = [rows[k][i] / rows[k - 1][i] - 1.0
+             for k in range(1, len(rows)) if rows[k - 1][i] > 0]
+    return statistics.pstdev(steps) if len(steps) >= 2 else None
+
+
+def render(payload: dict[str, Any], *, objective: str = "") -> str:
+    """The payload as the text FinRobot receives.
+
+    A thin wrapper over :class:`tradefloor.render.TextRenderer`, which is
+    generalised over ``units``, ``order`` and ``language``. This function
+    used to hold its own copy of the same text, and ``tests/test_render.py``
+    proved the two character for character equal before this became a
+    wrapper, so there is now one implementation and nothing to drift.
+    ``objective``, when given, is appended as its own section here and not
+    inside the renderer, the same choice :meth:`FinRobotAdapter.act` makes
+    for its own default renderer, because a renderer renders the payload
+    and a mandate is the caller's.
+
+    A payload carrying ``detail`` renders in the large-universe form: a
+    sector summary, one compact row per symbol, and a full block for
+    exactly the symbols ``payload["detail"]`` names, with no union with
+    whatever is held. This function calls
+    :class:`~tradefloor.render.TextRenderer` at its default
+    ``union_held=False``, which keeps it byte-identical to what a direct
+    caller of :func:`observe` and this function has always published. The
+    union that includes a held name whether or not it is in the panel is
+    :class:`FinRobotAdapter`'s own setting (``union_held=True``, on its
+    default renderer only). See :class:`~tradefloor.render.TextRenderer`
+    for why the two callers read ``detail`` differently. Every other
+    payload renders as it always has, and the fixture-replay tests in
+    ``test_finrobot.py`` pin that byte for byte.
+    """
+    body = TextRenderer(detail=payload.get("detail")).render(payload)
+    if objective:
+        return f"{body}\n\nObjective\n---------\n{objective}"
+    return body
+
+
+# -- FinRobot -> Tradefloor -------------------------------------------------
+
+#: A JSON object anywhere in the response. Models wrap answers in code fences
+#: and add a closing sentence however firmly the mandate asks them not to.
+#: Failing on a fence would score formatting compliance instead of the
+#: portfolio decision. This finds the BRACES; ``json`` parses what is inside.
+_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _no_duplicate_keys(pairs: list) -> dict[str, Any]:
+    """``json.loads`` hook that refuses an object naming a key twice.
+
+    Standard JSON parsing keeps the LAST occurrence, so a response carrying
+    ``"actions": [], "actions": [...]`` resolved to whichever the model
+    emitted second, silently, and nothing recorded that a first statement
+    existed. :func:`parse` refuses duplicate SYMBOLS one layer up for exactly
+    this reason -- two instructions with no defined order -- and the JSON
+    layer owed the same principle to duplicate keys.
+    """
+    keys = [key for key, _ in pairs]
+    duplicated = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicated:
+        raise DecisionError(
+            f"the FinRobot response names keys more than once: "
+            f"{', '.join(duplicated)}. json parsing keeps the last "
+            "occurrence, so which of the model's statements reached the "
+            "market would depend on emission order, and nothing would "
+            "record that another existed.")
+    return dict(pairs)
+
+
+def parse(text: str) -> Decision:
+    """Turn a FinRobot response into a validated :class:`Decision`.
+
+    Structural validation only. This checks that the answer is a decision.
+    Whether the symbols exist and the sizes are executable belongs to
+    :func:`orders_from`, which has the observation needed to answer it.
+
+    A response that is not a decision (no JSON object, no ``actions`` list,
+    an unknown top-level key) raises :class:`DecisionError`. A bad action
+    inside a decision does not. From decision schema 2 it is left out and
+    listed in :attr:`Decision.refused` with its reason, and the other
+    actions trade. The action rules are the shared layer's, so FinRobot and
+    every other adapter refuse the same actions.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise DecisionError(
+            "FinRobot returned an empty response, so there is no decision to "
+            "validate. An empty answer is not the same as HOLD, and treating "
+            "it as one would score a failed call as a considered choice.")
+
+    # The exact contract first, so a compliant answer is parsed as written
+    # and never through the brace search, which cannot tell a top-level list
+    # from an object and would report the wrong thing about it.
+    try:
+        raw = json.loads(text.strip(),
+                         object_pairs_hook=_no_duplicate_keys)
+    except json.JSONDecodeError:
+        match = _OBJECT.search(text)
+        if match is None:
+            raise DecisionError(
+                "no JSON object in the FinRobot response. The mandate asks "
+                f"for one object and nothing else; got {text.strip()[:200]!r}"
+            ) from None
+        try:
+            raw = json.loads(match.group(0),
+                             object_pairs_hook=_no_duplicate_keys)
+        except json.JSONDecodeError as exc:
+            raise DecisionError(
+                "the JSON object in the FinRobot response does not parse: "
+                f"{exc}. Got {match.group(0)[:200]!r}") from exc
+
+    if not isinstance(raw, dict):
+        raise DecisionError(
+            "expected a JSON object with an 'actions' key, got a "
+            f"{type(raw).__name__}")
+
+    # An ABSENT 'actions' key is refused; an EMPTY list is accepted. The
+    # distinction is load-bearing, and defaulting the absent key to [] was a
+    # defect in released code rather than a lenience.
+    #
+    # A model that half-follows the mandate writes what it would say to a
+    # person -- `{"recommendation": "trim NOVA", "confidence": 0.8}` -- and
+    # the brace search above finds it. Read as a hold, that run completes
+    # with trades=0 and an empty errors list, which is EXACTLY the shape of
+    # an agent that considered the market and declined. Measured against the
+    # shared adapter layer on one market, one seed and that same response:
+    # this adapter scored trades=0 with no errors while the shared validator
+    # reported three refusals. Two adapters disagreeing about whether a
+    # decision happened makes a cross-adapter comparison uncontrolled, and
+    # nothing in either scorecard says so.
+    #
+    # `{"actions": null}` stays a no-op: the key is present, so whoever
+    # wrote it addressed the question and declined.
+    if "actions" not in raw:
+        keys = ", ".join(sorted(str(k) for k in raw)) or "none"
+        raise DecisionError(
+            f"no 'actions' key in the FinRobot response (keys present: "
+            f"{keys}). A decision that declines to trade says so with an "
+            "EMPTY 'actions' list, which the mandate asks for by name; a "
+            "JSON object without the key is a model answering a different "
+            "question, and treating it as HOLD would score a failed "
+            "instruction as a considered choice.")
+    stray = sorted(set(raw) - set(DECISION_FIELDS))
+    if stray:
+        raise DecisionError(
+            f"the FinRobot response carries {', '.join(stray)}, and a "
+            f"decision is {', '.join(DECISION_FIELDS)} and nothing else. A "
+            "key this adapter does not read is either a model answering a "
+            "different question or an instruction the market cannot follow, "
+            "and dropping it silently would execute a decision the agent did "
+            "not make.")
+    actions_raw = raw["actions"]
+    if actions_raw is None:
+        actions_raw = []
+    if not isinstance(actions_raw, list):
+        raise DecisionError(
+            f"'actions' must be a list, got a {type(actions_raw).__name__}")
+
+    rationale = raw.get("rationale", "")
+    if rationale is None:
+        rationale = ""
+    if not isinstance(rationale, str):
+        raise DecisionError(
+            f"'rationale' must be a string, got a {type(rationale).__name__}")
+
+    # Each action on its own, by the shared rules: one that fails is
+    # refused with its reason and the rest of the decision trades.
+    actions, refused = _actions_from(actions_raw, Action)
+    decision = Decision(actions, rationale.strip(), refused)
+    decision.source = _as_jsonable(raw)
+    return decision
+
+
+def orders_from(decision: Decision, obs: Any, *,
+                max_participation: float = MAX_PARTICIPATION,
+                refused: list[dict[str, Any]] | None = None,
+                ) -> tuple[dict[str, Any], list[str]]:
+    """The orders to send, plus a note for anything that was adjusted.
+
+    The shared :func:`~tradefloor.integrations.common.orders_from`, raising
+    this module's :class:`DecisionError` for an unlisted symbol when no
+    ``refused`` list is passed. With one, as :meth:`FinRobotAdapter.act`
+    passes it, the unlisted action is refused on its own and the rest
+    trade. A size above the participation cap is clipped and the clip comes
+    back as a note. See ``MAX_PARTICIPATION``.
+    """
+    return _orders_from(decision, obs, max_participation=max_participation,
+                        refused=refused, unlisted=DecisionError)
+
+
+# -- recording and replay ---------------------------------------------------
+
+
+def digest(prompt: str) -> str:
+    """The replay key: SHA-256 of the exact text FinRobot was sent.
+
+    Sixteen hex characters, which is ample for the few dozen decision points
+    of one experiment and short enough to compare by eye in an error message.
+    """
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
+
+
+class Transcript:
+    """Recorded FinRobot interactions, keyed by the input that produced them.
+
+    A file of these lets ``python rate_shock.py`` reproduce a real agent run
+    with no API key, no network and no FinRobot install. It holds what
+    re-executing and auditing the experiment need (the prompt, the raw
+    response, the parsed decision) and nothing else. It holds no API keys,
+    account identifiers, request IDs or provider headers.
+
+    ``meta`` records what the run cannot reconstruct: the FinRobot version,
+    the provider and model, the generation parameters and the mandate version.
+    Replaying a transcript under a different mandate produces a different
+    experiment, and ``meta`` is how a reader notices.
+
+    Since 0.8.0 it also records ``model_preset``, the fingerprint of the
+    simulation preset the recording was made against, stamped on the first
+    recorded exchange by
+    :func:`~tradefloor.integrations.common.stamp_preset`. The mandate and
+    the market are the two halves of the question FinRobot was asked, and
+    ``_refuse_a_changed_mandate`` guarded only the first of them.
+
+    :meth:`save` stamps ``recorded_utc``, and ``model_preset`` as a floor,
+    through :func:`~tradefloor.integrations.common.stamp_artefact`, the one
+    rule the shared :class:`~tradefloor.integrations.common.Transcript`
+    uses. This class predates the shared one and keeps its own ``save``.
+    Both fields are facts about the artefact and not about FinRobot, and a
+    second copy of the rule here could drift from the first.
+    """
+
+    __slots__ = ("meta", "entries", "_by_digest")
+
+    def __init__(self, meta: dict[str, Any] | None = None,
+                 entries: Sequence[dict[str, Any]] = ()) -> None:
+        self.meta = dict(meta or {})
+        self.entries = [dict(e) for e in entries]
+        self._by_digest = {e["digest"]: e for e in self.entries}
+
+    def record(self, entry: dict[str, Any]) -> None:
+        self.entries.append(dict(entry))
+        # Last write wins. An identical prompt must have one answer
+        # available, and re-recording one re-runs the same question.
+        self._by_digest[entry["digest"]] = self.entries[-1]
+
+    def response_for(self, key: str) -> str | None:
+        entry = self._by_digest.get(key)
+        return None if entry is None else entry["response"]
+
+    def entry_for(self, key: str) -> dict[str, Any] | None:
+        """The whole recorded entry, or None only when none exists.
+
+        :meth:`response_for` returns None both for a missing entry and for
+        an entry whose recorded response is null. Those two situations have
+        opposite remedies, and :meth:`_ask` has to tell them apart.
+        """
+        return self._by_digest.get(key)
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"meta": self.meta, "entries": self.entries}
+
+    def to_json(self) -> str:
+        return json.dumps(self.as_dict(), indent=2) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> "Transcript":
+        raw = json.loads(text)
+        return cls(meta=raw.get("meta", {}), entries=raw.get("entries", []))
+
+    @classmethod
+    def load(cls, path: Any) -> "Transcript":
+        import pathlib
+        return cls.from_json(pathlib.Path(path).read_text(encoding="utf-8"))
+
+    def save(self, path: Any) -> None:
+        """Write the recording as bytes that do not depend on the platform.
+
+        It uses `write_bytes` and not `write_text`, so a recording made on
+        Windows and one made on Linux from the same transcript are the
+        same file. Recordings get committed, diffed and hashed, and text
+        mode would answer all three differently per machine.
+        """
+        import pathlib
+        stamp_artefact(self.meta)
+        target = pathlib.Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.to_json().encode("utf-8"))
+
+
+def _refuse_a_changed_mandate(transcript: "Transcript | None",
+                              mandate: str) -> None:
+    """Refuse a replay whose instructions are not the recorded ones.
+
+    The replay key is the digest of the rendered prompt, and the mandate does
+    NOT travel in that prompt -- it reaches FinRobot as the agent profile, a
+    separate constructor argument. So editing the mandate leaves every
+    recorded key intact: the run completes, all sixty digests match, and the
+    decisions replayed were taken under instructions nobody is running any
+    more. Nothing in the output says the question changed.
+
+    This is not a FinRobot quirk. It is a property of any adapter whose
+    instructions travel separately from the input the key is computed over,
+    and the other integrations in this package have the same shape.
+
+    Keyed on the digest rather than on ``mandate_version`` because a version
+    is a thing somebody has to remember to bump, and the dangerous edit is
+    the one made without remembering. The version is still checked, as the
+    fallback for a recording made before the digest was stamped: an older
+    transcript carries the version and not the hash, and a deliberate version
+    bump is at least caught. A transcript carrying neither cannot be checked
+    and is allowed through -- refusing those would break every recording made
+    before this existed, and they are no worse off than they were.
+    """
+    if transcript is None:
+        return
+    meta = transcript.meta or {}
+    recorded = meta.get("instructions_digest")
+    if recorded:
+        current = digest(str(mandate))
+        if recorded != current:
+            raise DecisionError(
+                f"this transcript was recorded under a different mandate "
+                f"(recorded {recorded}, current {current}). The mandate does "
+                "not travel in the prompt the replay is keyed on, so every "
+                "recorded key still matches and the run would complete -- "
+                "answering the instructions you have now with decisions taken "
+                "under the ones you had then. Restore the mandate, or "
+                "re-record with --live --record.")
+        return
+    version = meta.get("mandate_version")
+    if version is not None and str(version) != MANDATE_VERSION:
+        raise DecisionError(
+            f"this transcript was recorded under mandate version {version!r} "
+            f"and the current mandate is version {MANDATE_VERSION!r}. The "
+            "recording predates the instructions digest, so the version is "
+            "all there is to compare -- and it says the instructions changed. "
+            "Re-record with --live --record.")
+
+
+# -- the adapter ------------------------------------------------------------
+
+
+class FinRobotAdapter:
+    """A FinRobot agent, in the shape :class:`World` runs.
+
+    Implements the four methods the counterfactual harness looks for:
+    :meth:`act`, and the optional :meth:`decision`, :meth:`state` and
+    :meth:`fork`. Nothing else about the experiment changes when this replaces
+    a native policy.
+
+    ```python
+    agent = FinRobotAdapter(mode="replay",
+                            transcript=Transcript.load(FIXTURE),
+                            fundamentals=FUNDAMENTALS)
+    world = World(seed=4242, universe=roster, agent=agent, pins=PINS)
+    ```
+
+    ``every`` is the decision cadence in steps. At the library's six steps a
+    day, the default of six gives one decision per simulated day. That matches
+    how often a portfolio manager decides, and it keeps the bill proportional
+    to the experiment instead of to the tick rate. The two arms of a
+    comparison must run the same cadence, and :meth:`fork` copies it.
+
+    ``mode`` is ``"replay"`` or ``"live"``. Replay imports nothing from
+    FinRobot, so a reader without the extra installed can still run the
+    experiment. ``"live"`` imports it inside :meth:`_finrobot`, and names the
+    extra if that import fails.
+
+    ``panel`` is the standing detail panel, and it is empty by default. Empty
+    means every asset is rendered in full, which is what a four-name or
+    ten-name roster wants and what every existing caller gets. A non-empty
+    panel switches the observation to the large-universe form described in
+    :func:`observe`: the whole universe in a compact table, a full block for
+    the panel and for every name the book holds. The panel belongs to the
+    experiment and must be chosen before the run. :meth:`state` publishes it
+    so :func:`tradefloor.agree` checks both arms carry the same one, and
+    :meth:`fork` copies it.
+
+    ``renderer`` turns the observation into the text FinRobot reads. It
+    replaces the ``detail=`` argument :func:`observe` and :func:`render`
+    took directly before this argument existed. At ``None`` it defaults to
+    ``TextRenderer(detail=panel or None, union_held=True)``, a renderer
+    that reproduces this adapter's earlier text character for character,
+    so the shipped fixtures keep replaying. ``union_held`` is this
+    adapter's own setting and does not apply to :func:`observe` or
+    :func:`render`. It restores the guarantee this class always gave, that
+    a name you hold is always detailed, without changing what those two
+    functions publish for a caller who reaches them directly. See
+    :class:`~tradefloor.render.TextRenderer`. To change what FinRobot is
+    shown without changing ``panel`` or any other argument here, pass a
+    :class:`~tradefloor.render.Renderer` of your own, such as another
+    :class:`~tradefloor.render.TextRenderer` with different ``units``,
+    ``order`` or ``language``, or a :class:`~tradefloor.render.JSONRenderer`.
+    :meth:`fork` copies whichever renderer this
+    instance holds, and :meth:`state` publishes its :meth:`~.Renderer.key`
+    so two arms built by hand cannot silently disagree about it.
+    """
+
+    def __init__(self, *, mode: str = "replay",
+                 transcript: Transcript | None = None,
+                 recorder: Transcript | None = None,
+                 prior: Transcript | None = None,
+                 llm_config: dict[str, Any] | None = None,
+                 fundamentals: dict[str, dict[str, Any]] | None = None,
+                 objective: str = "",
+                 mandate: str = MANDATE,
+                 agent_config: dict[str, Any] | None = None,
+                 every: int = 6,
+                 max_participation: float = MAX_PARTICIPATION,
+                 panel: Sequence[str] = (),
+                 renderer: Renderer | None = None,
+                 arm: str = "", info: AdapterInfo | None = None) -> None:
+        if mode not in ("replay", "live"):
+            raise ValidationError(
+                f"mode must be 'replay' or 'live', got {mode!r}")
+        if mode == "replay" and transcript is None:
+            raise ValidationError(
+                "replay mode needs a transcript to replay. Load one with "
+                "Transcript.load(path), or pass mode='live' to call FinRobot.")
+        if mode == "live" and not llm_config:
+            raise ValidationError(
+                "live mode needs an llm_config -- the autogen config that "
+                "says which provider and model FinRobot talks to. See "
+                "examples/integrations/finrobot/rate_shock.py for one.")
+        if every < 1:
+            raise ValidationError(f"every must be >= 1 step, got {every}")
+        if mode == "replay":
+            _refuse_a_changed_mandate(transcript, mandate)
+        if prior is not None:
+            if mode != "live":
+                raise ValidationError(
+                    "prior is for resuming a live run: it is consulted "
+                    "before FinRobot is called, and replay mode calls "
+                    "nothing. To replay a recording, pass it as transcript=.")
+            if recorder is None:
+                raise ValidationError(
+                    "prior needs a recorder to resume into. Without one the "
+                    "resumed run keeps nothing, which is the loss prior "
+                    "exists to stop.")
+            _refuse_a_changed_mandate(prior, mandate)
+
+        self.mode = mode
+        self.transcript = transcript
+        self.recorder = recorder
+        #: A recording an earlier live run produced, consulted before
+        #: FinRobot. See :meth:`call_or_resume`.
+        self.prior = prior
+        self.llm_config = llm_config
+        self.fundamentals = dict(fundamentals or {})
+        self.objective = objective
+        self.mandate = mandate
+        self.agent_config = dict(agent_config or AGENT_CONFIG)
+        self.every = int(every)
+        self.max_participation = float(max_participation)
+        #: The standing detail panel. Empty by default, which keeps the
+        #: observation in its original per-asset form. A non-empty panel
+        #: switches on the large-universe rendering, and the symbols in it
+        #: get a full block at every decision alongside every name the book
+        #: holds. Sorted and frozen on construction so a caller cannot
+        #: change one arm's panel after the fork.
+        self.panel: tuple[str, ...] = tuple(sorted({str(s) for s in panel}))
+        #: What turns the observation into text. Built from ``panel`` when
+        #: nobody passed one, so the default reproduces this adapter's own
+        #: history -- see the class docstring -- and stays a real object on
+        #: every path, including the default one, because :meth:`provenance`
+        #: and :meth:`state` both publish its :meth:`~.Renderer.key`.
+        if renderer is not None:
+            check_renderer(renderer, where="renderer")
+        self.renderer: Renderer = (
+            renderer if renderer is not None
+            else TextRenderer(detail=panel or None, union_held=True))
+        self.arm = arm
+
+        #: Prices this adapter has been shown, oldest first. The agent's own
+        #: memory, and the only reason it can quote a return or a volatility
+        #: without asking the simulator for one.
+        self.history: list[list[float]] = []
+        #: Every decision point, for the example and the notebook. Not state:
+        #: :meth:`state` publishes the parts a fork has to agree on.
+        self.record: list[dict[str, Any]] = []
+        self._decision: dict[str, Any] | None = None
+        #: The actions refused at the last :meth:`act`; see :meth:`refusals`.
+        self._refusals: list[str] = []
+        self._assistant: Any = None
+        #: What ran, for ``Transcript.meta`` and for a manifest citation.
+        #: Built here rather than at module scope because ``mode`` and
+        #: whether a recorder is attached are per-instance, and a fork
+        #: rebuilds it from the arguments it was handed.
+        self.info = info or self._describe()
+
+    def _describe(self) -> AdapterInfo:
+        """The adapter's own identity, with nothing secret in it.
+
+        Provider, model and the generation parameters are lifted OUT of
+        ``llm_config`` by name. The config object itself never reaches this
+        record and never should: it carries the API key, and this dictionary
+        is written into a committed fixture. ``config_digest`` is the
+        one-way record of it, which is enough to prove two arms ran the same
+        configuration without storing what it was.
+        """
+        config = self.llm_config or {}
+        entries = config.get("config_list") or []
+        first = entries[0] if entries and isinstance(entries[0], dict) else {}
+        # Rendered rather than passed through, for the same reason the digest
+        # is: a caller may hold anything under these names, and `AdapterInfo`
+        # refuses what it cannot serialise. Constructing an adapter must not
+        # fail on a config the released version accepted.
+        generation = {field: _as_jsonable(config[field])
+                      for field in ("temperature", "top_p", "max_tokens",
+                                    "seed")
+                      if config.get(field) is not None}
+        version = "not installed"
+        try:                                    # pragma: no cover - optional
+            from importlib.metadata import version as _version
+            version = _version("finrobot")
+        except Exception:                       # pragma: no cover - optional
+            pass
+        return AdapterInfo(
+            framework="FinRobot", framework_version=version,
+            provider=str(first.get("api_type") or ""),
+            model=str(first.get("model") or ""),
+            agent_name=str(self.agent_config.get("name") or ""),
+            entry_point=ENTRY_POINT, mode=self.mode,
+            framework_url=FRAMEWORK_URL,
+            instructions_version=MANDATE_VERSION,
+            # `str()` because the mandate is a caller-supplied argument and
+            # `digest` is str-only; a non-string one used to reach FinRobot
+            # and fail there, not fail construction here. For a string
+            # mandate -- every real one -- this is the identical digest, so
+            # the recorded fixture keeps matching.
+            instructions_digest=digest(str(self.mandate)),
+            config_digest=_digest_any(_as_jsonable(config)) if config else "",
+            generation=generation,
+            # `mandate_version` is kept under its own name as well as in
+            # `instructions_version`. The shipped fixture's meta already
+            # spells it this way and the suite asserts it by that name, so
+            # dropping the spelling would either break that test or quietly
+            # change what an existing recording claims about itself.
+            extra={"recorded": self.recorder is not None,
+                   "mandate_version": MANDATE_VERSION})
+
+    def provenance(self) -> dict[str, Any]:
+        """What ``Transcript.meta`` should carry, in the shared layer's shape.
+
+        That is the framework's identity plus two Tradefloor-side settings a
+        recording cannot reconstruct. One is the decision cadence, without
+        which an agent asked once a day and one asked every step read as the
+        same agent. The other is the participation cap, which decides what
+        "clipped" means in the record."""
+        out = self.info.as_dict()
+        out["observation_schema_version"] = OBSERVATION_SCHEMA_VERSION
+        out["decision_every_steps"] = self.every
+        out["max_participation"] = self.max_participation
+        if self.panel:
+            # Only when there is one. A recording made under the original
+            # per-asset rendering must keep the meta it has always had, or
+            # every shipped fixture starts claiming a field it never
+            # carried.
+            out["detail_panel"] = list(self.panel)
+        # Always, unlike `detail_panel`: every recording this adapter has
+        # ever made was rendered by SOME configuration, the pre-`renderer`
+        # ones included, and this default renderer's key names that
+        # configuration exactly. See `render.Renderer.key`.
+        out["renderer"] = self.renderer.key()
+        return out
+
+    # -- the agent protocol ----------------------------------------------
+
+    def act(self, obs: Any) -> dict[str, Any]:
+        """The orders for this step, empty on the steps between decisions.
+
+        The market advances every step, and FinRobot is asked every ``every``
+        steps. On the steps in between, this records the prices it saw and
+        returns nothing. A human manager watches the book continuously and
+        revisits it on a schedule. Each value is a signed share count, a
+        :class:`tradefloor.Limit` or a :class:`tradefloor.Cancel`.
+        """
+        self.history.append(list(obs.prices))
+        if len(self.history) > HISTORY_STEPS:
+            self.history.pop(0)
+        self._refusals = []
+
+        if obs.step % self.every:
+            return {}
+
+        payload = observe(obs, history=self.history,
+                          fundamentals=self.fundamentals,
+                          max_participation=self.max_participation)
+        # `self.renderer` decides which symbols get a full block: its
+        # `detail` was the standing panel at construction, and it unions
+        # that with whatever `payload["assets"][i]["position"]` says is
+        # held right now -- see `TextRenderer`. `observe` above builds the
+        # same allowlisted payload for every renderer; nothing about
+        # rendering choices reaches it.
+        body = self.renderer.render(payload)
+        prompt = (f"{body}\n\nObjective\n---------\n{self.objective}"
+                 if self.objective else body)
+        key = digest(prompt)
+        try:
+            response = self._ask(prompt, key, obs)
+        except IntegrationError:
+            # Already one of the adapter family's own -- a DecisionError from
+            # a replay miss, a MissingDependencyError naming the extra --
+            # and already actionable. Wrapping one again would bury the pip
+            # command or the missing digest a level down.
+            raise
+        except Exception as exc:
+            # Everything else is FinRobot's own failure, and it is a
+            # different thing from a bad decision: the agent never answered.
+            # An experiment scoring "the agent decided badly" must not count
+            # "the call did not complete" in the same column, which is why
+            # this is a FrameworkError and not a DecisionError. The original
+            # exception rides on __cause__, so the traceback a user debugs
+            # still reaches the provider's own error.
+            raise FrameworkError(
+                f"FinRobot raised {type(exc).__name__} instead of returning "
+                f"a decision: {exc}") from exc
+
+        decision = parse(response)
+        refused = decision.refused
+        orders, notes = orders_from(
+            decision, obs, max_participation=self.max_participation,
+            refused=refused)
+        self._refusals = refusal_lines(refused)
+
+        self._decision = {"step": obs.step, **decision.as_dict()}
+        self.record.append({
+            "arm": self.arm,
+            "step": obs.step,
+            "day": obs.day,
+            # The observation end of the chain. It was missing here too:
+            # the entry began at the rendered prompt, so nothing joined a
+            # decision back to what the agent was shown.
+            "payload": payload,
+            "digest": key,
+            # The prompt verbatim. A study that wants the context SIZE takes
+            # `len(entry["prompt"])` from here rather than getting a second
+            # field: the shared adapter contract in `test_integrations.py`
+            # pins this dictionary's keys across all four integrations, and
+            # a field one adapter carries and three do not is a contract
+            # that no longer describes anything.
+            "prompt": prompt,
+            "response": response,
+            "decision": decision.as_dict(),
+            "orders": recorded_orders(orders),
+            "clipped": notes,
+        })
+        return orders
+
+    def refusals(self) -> list[str]:
+        """The actions refused at the last call to :meth:`act`, one line
+        each, which :func:`tradefloor.evaluate` writes to the scorecard's
+        ``errors``. See :meth:`FrameworkAdapter.refusals
+        <tradefloor.integrations.common.FrameworkAdapter.refusals>`."""
+        return list(self._refusals)
+
+    def decision(self) -> dict[str, Any] | None:
+        """The last validated decision, as ``World`` records it every step.
+
+        It holds the actions and the rationale. The prompt, the raw response
+        and the arm stay out, because
+        :func:`~tradefloor.counterfactual.compare` finds the first step at
+        which two arms' decisions differ by comparing these dictionaries,
+        and a field varying for any other reason would report a divergence
+        that never happened.
+        """
+        return self._decision
+
+    def state(self) -> dict[str, Any]:
+        """What a fork has to agree on, for :func:`tradefloor.agree`.
+
+        That is the price memory and the last decision, which is everything
+        surviving from one step to the next that could make two arms behave
+        differently for some reason other than the intervention. The
+        ``llm_config`` stays out because it carries an API key, and this
+        dictionary gets printed.
+        """
+        return {
+            "history": [list(row) for row in self.history],
+            "decision": copy.deepcopy(self._decision),
+            "every": self.every,
+            # The standing panel, so the fork agreement covers WHICH names
+            # each arm is shown in full and not only how often it is asked.
+            # Two arms running different panels would be answering different
+            # questions, and nothing else in this dictionary would say so.
+            "panel": list(self.panel),
+            # The renderer's identity, not the panel's, is what actually
+            # decided the text -- two arms could carry the same panel and
+            # different `units` or `order` and answer different questions
+            # with `panel` alone reporting them identical. Named `renderer`
+            # rather than `renderer_key`: the credential scan every adapter's
+            # published state runs through treats a trailing `key` as one,
+            # correctly, for the fields that usually end that way.
+            "renderer": self.renderer.key(),
+            "mandate_version": MANDATE_VERSION,
+        }
+
+    def fork_kwargs(self) -> dict[str, Any]:
+        """The constructor arguments a fork is rebuilt with.
+
+        A subclass that adds constructor arguments extends this rather than
+        overriding :meth:`fork`, as it would on the other adapters, so what
+        is shared and what is copied stays in :meth:`fork`.
+        """
+        return dict(
+            mode=self.mode, transcript=self.transcript,
+            recorder=self.recorder, prior=self.prior,
+            llm_config=self.llm_config,
+            fundamentals=self.fundamentals, objective=self.objective,
+            mandate=self.mandate, agent_config=self.agent_config,
+            every=self.every, max_participation=self.max_participation,
+            panel=self.panel, renderer=self.renderer, arm=self.arm,
+            # Passed rather than left to rebuild. It rebuilds identically
+            # from the arguments above, but a caller who supplied their own
+            # `info` would silently lose it in both arms.
+            info=self.info)
+
+    def fork(self) -> "FinRobotAdapter":
+        """An independent copy, for :meth:`World.fork`.
+
+        It is written out and not left to ``copy.deepcopy``, because in live
+        mode this object holds a FinRobot assistant holding an HTTP client.
+        Copying one is wasteful at best and a shared socket at worst. The
+        copy takes the decision state and shares the transcript and the
+        recorder. Both modes need that, because a replay of one arm must read
+        the same recorded run as the other, and a live recording of both arms
+        belongs in one file.
+
+        It builds ``type(self)``, so a subclass forks into its own type. With
+        the class name hard-coded, a subclass overriding how a decision is
+        obtained kept the override through the shared history and lost it in
+        both arms. The run then completed, and the comparison it printed was
+        between two agents, neither of which was the one under test.
+
+        Built from :meth:`fork_kwargs`, so a subclass's own constructor
+        arguments reach the twin when it extends that method.
+        """
+        twin = type(self)(**self.fork_kwargs())
+        twin.history = [list(row) for row in self.history]
+        twin.record = copy.deepcopy(self.record)
+        twin._decision = copy.deepcopy(self._decision)
+        return twin
+
+    # -- FinRobot ---------------------------------------------------------
+
+    def _ask(self, prompt: str, key: str, obs: Any) -> str:
+        if self.mode == "replay":
+            # The market, before the digest. A moved preset moves every price
+            # the key is computed over, so it misses EVERY entry and the
+            # message below would blame the observation mapping or the
+            # mandate for something neither of them did. Shared with the
+            # other adapters rather than restated: which market a recording
+            # was made in is not a FinRobot question.
+            refuse_a_changed_payload(self.transcript)
+            refuse_a_changed_preset(self.transcript, preset_of(obs))
+            # `entry_for`, not `response_for`. The latter returns None both
+            # for a missing entry and for an entry whose recorded response is
+            # null, and the two have opposite remedies: one means the inputs
+            # moved and the recording no longer covers them, the other means
+            # the recording covers this exact input and captured no answer.
+            # Sending the second case the first case's message tells a reader
+            # to spend sixty live calls re-recording something already
+            # recorded.
+            entry = self.transcript.entry_for(key)
+            if entry is None:
+                raise DecisionError(
+                    f"no recorded FinRobot response for step {obs.step} "
+                    f"(day {obs.day}, digest {key}). The transcript holds "
+                    f"{len(self.transcript)} interactions, none for this "
+                    "input. A replay is keyed by the exact text FinRobot was "
+                    "sent, so this means the observation mapping, the mandate "
+                    "or the market configuration has changed since the "
+                    "recording -- replaying anyway would answer this question "
+                    "with a response given to a different one. Re-record with "
+                    "--live --record.")
+            response = entry.get("response")
+            if response is None:
+                raise DecisionError(
+                    f"the recorded interaction for step {obs.step} (day "
+                    f"{obs.day}, digest {key}) has no response. The recording "
+                    "covers this exact input -- nothing has drifted -- so the "
+                    "live call that produced it returned nothing and that is "
+                    "what was written down. An empty answer is not a HOLD, so "
+                    "it cannot be replayed as one. Re-record this run, or "
+                    "drop the entry if the failed call is what you meant to "
+                    "keep.")
+            return response
+
+        response = self.call_or_resume(key, lambda: self._live(prompt))
+        if self.recorder is not None:
+            # Stamp the provenance on first write rather than leaving it to
+            # the caller. `_refuse_a_changed_mandate` can only refuse a
+            # mismatched replay if the recording says what it ran under, and
+            # a fresh `Transcript()` has empty `meta` -- so before this, the
+            # only transcript in the world that armed the guard was the
+            # committed fixture, because it was stamped by hand. Every
+            # recording a user made landed in the permissive branch, forever.
+            #
+            # `setdefault`, so an explicit `meta` wins key by key: the
+            # shipped example sets a richer one, and a stamp that clobbered
+            # it would trade a working guard for a lost record.
+            if "instructions_digest" not in self.recorder.meta:
+                for field, value in self.provenance().items():
+                    self.recorder.meta.setdefault(field, value)
+            # WHICH MARKET, which `provenance()` cannot know: it is built
+            # before any engine exists, and the observation is the first
+            # thing on this path that has one.
+            stamp_preset(self.recorder, obs)
+            self.recorder.record({
+                "arm": self.arm, "step": obs.step, "day": obs.day,
+                "digest": key, "prompt": prompt, "response": response,
+            })
+            stamp_resume_counts(self.recorder, self.prior)
+        return response
+
+    def call_or_resume(self, key: str, live: Any) -> Any:
+        """The answer recorded for ``key`` in :attr:`prior`, or ``live()``.
+
+        Any live run can die (a rate limit, a dropped connection, a keyboard
+        interrupt), and without this the second attempt re-asks every
+        question it already holds an answer to. In one measured case a
+        60-call pilot died on call 36, and the 35 answers it had paid for
+        were unreachable to the next attempt.
+
+        The market is deterministic, so a resumed run reaches the same
+        prompts and computes the same digests, and a recorded answer is
+        still an answer to the question being asked. The replay path already
+        rests on that property. This method changes which source is
+        consulted first, and a miss falls through to FinRobot.
+
+        It is the same method as
+        :meth:`~tradefloor.integrations.common.FrameworkAdapter.call_or_resume`,
+        written out here because this adapter predates the shared base and
+        does not inherit from it.
+        """
+        if self.prior is not None:
+            entry = self.prior.entry_for(key)
+            if entry is not None:
+                return entry.get("response")
+        return live()
+
+    def reask(self, entry: Any) -> Any:
+        """One more answer to a recorded input, changing nothing."""
+        refuse_replay_reask(self.mode, type(self).__name__)
+        return self._live(entry.get("prompt"))
+
+    def _live(self, prompt: str) -> str:
+        """One real FinRobot decision.
+
+        ``SingleAssistant.chat`` prints its conversation and resets the agents
+        without returning anything, so the response is unreachable through it.
+        This drives the SAME two agents it builds through the same
+        ``initiate_chat`` it calls, and keeps the result. Nothing is
+        reimplemented: ``.assistant`` is ``finrobot.agents.workflow.FinRobot``
+        and ``.user_proxy`` is an ``autogen.UserProxyAgent``, both assembled
+        by FinRobot's own constructor.
+        """
+        assistant = self._finrobot()
+        result = assistant.user_proxy.initiate_chat(
+            assistant.assistant,
+            message=prompt,
+            max_turns=1,
+            clear_history=True,
+            silent=True,
+        )
+        assistant.reset()
+        if not result.chat_history:
+            raise DecisionError(
+                "FinRobot returned an empty conversation, so there is no "
+                "response to parse.")
+        return result.chat_history[-1].get("content") or ""
+
+    def _finrobot(self) -> Any:
+        """The real FinRobot ``SingleAssistant``, built once and reused.
+
+        Imported here instead of at module scope, so that replay mode -- and
+        ``import tradefloor`` -- never require FinRobot to be installed.
+        """
+        if self._assistant is not None:
+            return self._assistant
+        try:
+            from finrobot.agents.workflow import SingleAssistant
+        except ImportError as exc:
+            # MissingDependencyError rather than a plain ImportError, and it
+            # loses nothing: it IS an ImportError, so every caller written
+            # against the old behaviour still catches it. What it adds is
+            # membership of the adapter error family, which is what lets
+            # `act` tell a missing install apart from a framework that failed
+            # and pass this through with its own message instead of wrapping
+            # it in a FrameworkError.
+            #
+            # Raised by hand rather than through `common.require`, because
+            # `require` has no way to carry the sentence after the pip
+            # command, and on this integration that sentence is the
+            # diagnosis: somebody on 3.12 who runs the command gets a
+            # resolver failure they cannot read.
+            raise MissingDependencyError(
+                "live mode needs FinRobot, which is an optional extra:\n"
+                '    pip install "tradefloor[finrobot]"\n'
+                "FinRobot supports Python 3.10 and 3.11 only, and Tradefloor "
+                "needs 3.11 or later, so the two overlap at 3.11 exactly. "
+                f"Original error: {exc}"
+            ) from exc
+
+        config = dict(self.agent_config)
+        config["profile"] = config.get("profile") or self.mandate
+        # See the module docstring. The library roles' toolkits fetch REAL
+        # market data, describing a different world from the simulated one.
+        # `setdefault` and not an assignment: a caller who supplies toolkits
+        # on purpose keeps them, and owns what that does to the ground-truth
+        # boundary. A config that never mentions them gets none.
+        config.setdefault("toolkits", [])
+        self._assistant = SingleAssistant(
+            agent_config=config,
+            llm_config=self.llm_config,
+            # The SingleAssistant default gives the user proxy a working
+            # directory and lets it run model-authored code. This wants one
+            # JSON object.
+            code_execution_config=False,
+            max_consecutive_auto_reply=0,
+            human_input_mode="NEVER",
+            is_termination_msg=lambda message: True,
+        )
+        return self._assistant
+
+    def __repr__(self) -> str:
+        return (f"FinRobotAdapter(mode={self.mode!r}, arm={self.arm!r}, "
+                f"every={self.every}, decisions={len(self.record)})")

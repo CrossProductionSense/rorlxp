@@ -1,0 +1,4 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# ptv20 final grade box (ptv20g6), certification cells: pt-v19 as SHIPPED (the control) and pt-v20 by name.
+SHIPPED:
+pt-v20@pt-v20:

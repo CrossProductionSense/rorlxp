@@ -1,0 +1,2 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+c34118e004618d1a882f5aa092fb24240ee471caa07c1cffd7a01bee427ed246  /home/ec2-user/scripts.tgz

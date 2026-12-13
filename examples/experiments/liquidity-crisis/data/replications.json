@@ -1,0 +1,185 @@
+{
+  "replications": 4,
+  "ordering_holds_on_means": 4,
+  "per_arm": {
+    "control": {
+      "mean_of_means": 0.5729909885033883,
+      "stdev_of_means": 0.1179075297039696,
+      "min": 0.41509174048225833,
+      "max": 0.6888779900674815
+    },
+    "crisis": {
+      "mean_of_means": 0.5182891422224883,
+      "stdev_of_means": 0.1161236420586253,
+      "min": 0.3737964370377183,
+      "max": 0.6136485896798485
+    }
+  },
+  "rows": [
+    {
+      "index": 1,
+      "transcript": "run-01.json",
+      "mean_exposure": {
+        "control": 0.41509174048225833,
+        "crisis": 0.3737964370377183
+      },
+      "risk_language": {
+        "control": 17,
+        "crisis": 13
+      },
+      "decisions": 20,
+      "ordering_strict": 18,
+      "ordering_days": 20,
+      "ordering_failures": [
+        38,
+        39
+      ],
+      "holds_on_means": true,
+      "agent_change": {
+        "control": 0.031227270488612124,
+        "crisis": 0.06778296133687461
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "crisis": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 2,
+      "transcript": "run-02.json",
+      "mean_exposure": {
+        "control": 0.5589109848486241,
+        "crisis": 0.4747547573035804
+      },
+      "risk_language": {
+        "control": 17,
+        "crisis": 19
+      },
+      "decisions": 20,
+      "ordering_strict": 20,
+      "ordering_days": 20,
+      "ordering_failures": [],
+      "holds_on_means": true,
+      "agent_change": {
+        "control": -0.11384509668277143,
+        "crisis": -0.21454800276446467
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "crisis": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 3,
+      "transcript": "run-03.json",
+      "mean_exposure": {
+        "control": 0.6290832386151889,
+        "crisis": 0.6109567848688061
+      },
+      "risk_language": {
+        "control": 13,
+        "crisis": 16
+      },
+      "decisions": 20,
+      "ordering_strict": 13,
+      "ordering_days": 20,
+      "ordering_failures": [
+        20,
+        21,
+        22,
+        23,
+        36,
+        38,
+        39
+      ],
+      "holds_on_means": true,
+      "agent_change": {
+        "control": -0.23149417544745465,
+        "crisis": -0.17705628984682376
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "crisis": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 4,
+      "transcript": "run-04.json",
+      "mean_exposure": {
+        "control": 0.6888779900674815,
+        "crisis": 0.6136485896798485
+      },
+      "risk_language": {
+        "control": 17,
+        "crisis": 15
+      },
+      "decisions": 20,
+      "ordering_strict": 15,
+      "ordering_days": 20,
+      "ordering_failures": [
+        20,
+        21,
+        22,
+        23,
+        24
+      ],
+      "holds_on_means": true,
+      "agent_change": {
+        "control": -0.035121806256020904,
+        "crisis": -0.2596867911753123
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "crisis": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    }
+  ],
+  "gaps": {
+    "control - crisis": {
+      "mean_gap": 0.054701846280899885,
+      "min_gap": 0.018126453746382776,
+      "spread": 0.1179075297039696,
+      "ratio": 0.4639385323247785,
+      "positive_in": 4
+    }
+  },
+  "model": "claude-sonnet-4-5-20250929",
+  "temperature": 0.0,
+  "preset": "pt-v21"
+}

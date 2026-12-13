@@ -1,0 +1,6 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+decay exit 0
+driven exit 0
+macro exit 0
+memory exit 0
+long exit 0

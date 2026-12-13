@@ -1,0 +1,301 @@
+{
+  "replications": 4,
+  "arms": {
+    "control": {},
+    "+200bps": {
+      "federal_funds_rate": 0.06,
+      "corporate_bond_yield": 0.075
+    },
+    "vix": {
+      "vix": 45.0
+    },
+    "cycle": {
+      "cycle": "contraction"
+    },
+    "rate+regime": {
+      "federal_funds_rate": 0.06,
+      "corporate_bond_yield": 0.075,
+      "vix": 45.0,
+      "cycle": "contraction"
+    }
+  },
+  "per_arm": {
+    "control": {
+      "mean_of_means": 0.5729909885033883,
+      "stdev_of_means": 0.1179075297039696,
+      "min": 0.41509174048225833,
+      "max": 0.6888779900674815
+    },
+    "+200bps": {
+      "mean_of_means": 0.5494661363348203,
+      "stdev_of_means": 0.1297700243919673,
+      "min": 0.36391964296744517,
+      "max": 0.6396374233789764
+    },
+    "vix": {
+      "mean_of_means": 0.5249722537319976,
+      "stdev_of_means": 0.08978671278405229,
+      "min": 0.39097349164147027,
+      "max": 0.5796328771570858
+    },
+    "cycle": {
+      "mean_of_means": 0.5983630438311549,
+      "stdev_of_means": 0.1379834081956034,
+      "min": 0.41922444163074646,
+      "max": 0.7509635547289666
+    },
+    "rate+regime": {
+      "mean_of_means": 0.5110321769104165,
+      "stdev_of_means": 0.13472847234138094,
+      "min": 0.32259371087519845,
+      "max": 0.619369091068307
+    }
+  },
+  "against_control": {
+    "+200bps": {
+      "gap": 0.023524852168567922,
+      "spread": 0.1297700243919673,
+      "ratio": 0.1812810953746272,
+      "lower_in": 3
+    },
+    "vix": {
+      "gap": 0.048018734771390625,
+      "spread": 0.1179075297039696,
+      "ratio": 0.4072575762714328,
+      "lower_in": 3
+    },
+    "cycle": {
+      "gap": -0.02537205532776665,
+      "spread": 0.1379834081956034,
+      "ratio": -0.18387758107699131,
+      "lower_in": 1
+    },
+    "rate+regime": {
+      "gap": 0.061958811592971785,
+      "spread": 0.13472847234138094,
+      "ratio": 0.45987912217974103,
+      "lower_in": 3
+    }
+  },
+  "rows": [
+    {
+      "index": 1,
+      "transcript": "run-01.json",
+      "mean_exposure": {
+        "control": 0.41509174048225833,
+        "+200bps": 0.36391964296744517,
+        "vix": 0.39097349164147027,
+        "cycle": 0.41922444163074646,
+        "rate+regime": 0.32259371087519845
+      },
+      "risk_language": {
+        "control": 17,
+        "+200bps": 16,
+        "vix": 20,
+        "cycle": 14,
+        "rate+regime": 16
+      },
+      "decisions": 20,
+      "agent_change": {
+        "control": 0.031227270488612124,
+        "+200bps": 0.1413688288992242,
+        "vix": 0.05602105757350845,
+        "cycle": 0.01576638174648798,
+        "rate+regime": 0.011329968708384208
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "+200bps": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "vix": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "cycle": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "rate+regime": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 2,
+      "transcript": "run-02.json",
+      "mean_exposure": {
+        "control": 0.5589109848486241,
+        "+200bps": 0.5558366698196721,
+        "vix": 0.5796328771570858,
+        "cycle": 0.5852827731512683,
+        "rate+regime": 0.5958110872880913
+      },
+      "risk_language": {
+        "control": 17,
+        "+200bps": 15,
+        "vix": 19,
+        "cycle": 17,
+        "rate+regime": 18
+      },
+      "decisions": 20,
+      "agent_change": {
+        "control": -0.11384509668277143,
+        "+200bps": 0.0527687495833048,
+        "vix": -0.039849673401147534,
+        "cycle": -0.04621947748251931,
+        "rate+regime": -0.022842752513662856
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "+200bps": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "vix": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "cycle": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "rate+regime": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 3,
+      "transcript": "run-03.json",
+      "mean_exposure": {
+        "control": 0.6290832386151889,
+        "+200bps": 0.6396374233789764,
+        "vix": 0.5715056970069061,
+        "cycle": 0.7509635547289666,
+        "rate+regime": 0.619369091068307
+      },
+      "risk_language": {
+        "control": 13,
+        "+200bps": 9,
+        "vix": 19,
+        "cycle": 16,
+        "rate+regime": 15
+      },
+      "decisions": 20,
+      "agent_change": {
+        "control": -0.23149417544745465,
+        "+200bps": -0.1044060161103918,
+        "vix": -0.2763835322754084,
+        "cycle": -0.07939216222675105,
+        "rate+regime": -0.26943868756090167
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "+200bps": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "vix": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "cycle": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "rate+regime": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    },
+    {
+      "index": 4,
+      "transcript": "run-04.json",
+      "mean_exposure": {
+        "control": 0.6888779900674815,
+        "+200bps": 0.6384708091731874,
+        "vix": 0.5577769491225285,
+        "cycle": 0.6379814058136385,
+        "rate+regime": 0.5063548184100692
+      },
+      "risk_language": {
+        "control": 17,
+        "+200bps": 13,
+        "vix": 17,
+        "cycle": 15,
+        "rate+regime": 19
+      },
+      "decisions": 20,
+      "agent_change": {
+        "control": -0.035121806256020904,
+        "+200bps": -0.05525027339851629,
+        "vix": -0.2957881549800344,
+        "cycle": -0.12478080333940611,
+        "rate+regime": -0.2657522527905008
+      },
+      "decision_counts": {
+        "control": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "+200bps": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "vix": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "cycle": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        },
+        "rate+regime": {
+          "scheduled": 20,
+          "valid": 20,
+          "refused": 0
+        }
+      },
+      "refusals": 0
+    }
+  ],
+  "model": "claude-sonnet-4-5-20250929",
+  "temperature": 0.0,
+  "preset": "pt-v21"
+}

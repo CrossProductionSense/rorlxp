@@ -1,0 +1,13 @@
+{
+ "bondsNote": "Re-based for 0.11.0 with the default trajectory when pt-v22 became the default (was aae52e08).",
+ "bondsSha256": "ae3e3c6a154af2444558fda68989d363b51df6e3edda3ec8fbc816526c816b80",
+ "bytes": 16920,
+ "days": 250,
+ "katVersion": 30,
+ "kind": "pretium.known-answer",
+ "metadataSha256": "8804ef0e67ecede070a22d7fb56f6980605e78a9e45c71ca10f15862d270b165",
+ "note": "Re-based for 0.11.0, where pt-v22 becomes the default: pt-v20 with the arm in tools/presets/arms/pt-v22.txt, which lists index, rate and oil futures and options on every name. Every seeded default trajectory changes; pt-v21 and every earlier preset replay exactly (tests/known_answer_presets.json). Was sha256 4ea1d563, simulation 3a063f0d.",
+ "seed": 20260820,
+ "sha256": "f062f8c4fe28ed43b0307ab25fca57334d96c4cfec0dbcabe7492df55fed86f8",
+ "simulationSha256": "100b3f2ea3465727c3e87e085330f30b7f7186ffee9c3b955e5229cd91913574"
+}
